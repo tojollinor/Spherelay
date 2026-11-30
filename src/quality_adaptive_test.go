@@ -52,7 +52,7 @@ func TestActualAdaptiveOSD(t *testing.T) {
 	}
 	s, _ := newServer(t.TempDir())
 	v := Stream{ID: "adaptive", Name: "Camera 01", Width: 640, Height: 480, FOV: 80, FPS: 4, OSD: &OSDConfig{ViewName: true, Color: "auto", TitlePosition: "top-left", SizePercent: 5}}
-	options, e := s.preparePipelineOptions(Camera{Projection: "equirect"}, []Stream{v})
+	options, e := s.preparePipelineOptions(context.Background(), Camera{Projection: "equirect"}, []Stream{v})
 	if e != nil {
 		t.Fatal(e)
 	}

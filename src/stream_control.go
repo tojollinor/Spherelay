@@ -24,7 +24,7 @@ func (s *Server) recordCameraRetryLocked(id, reason string) {
 
 func (s *Server) hasActiveViewsLocked(id string) bool {
 	for _, view := range s.store.Streams {
-		if view.CameraID == id && view.Enabled && !view.Paused {
+		if !view.ViewOnly && view.CameraID == id && view.Enabled && !view.Paused {
 			return true
 		}
 	}
@@ -41,7 +41,7 @@ func (s *Server) cameraRestartPendingLocked(camera Camera) bool {
 	}
 	views := make([]Stream, 0, len(process.Streams))
 	for _, view := range s.store.Streams {
-		if view.CameraID == camera.ID && view.Enabled && !view.Paused {
+		if !view.ViewOnly && view.CameraID == camera.ID && view.Enabled && !view.Paused {
 			views = append(views, view)
 		}
 	}
@@ -70,7 +70,7 @@ func (s *Server) streamControlAPI(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	index, cameraIndex := -1, -1
 	for i, view := range s.store.Streams {
-		if view.ID == input.ID {
+		if view.ID == input.ID && !view.ViewOnly {
 			index = i
 			break
 		}
@@ -140,28 +140,33 @@ func (s *Server) streamControlAPI(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) cameraConnectionTestAPI(w http.ResponseWriter, r *http.Request) {
 	var input struct {
+		cameraAccessInput
 		ID  string `json:"id"`
 		URL string `json:"url"`
 	}
 	if !readReq(w, r, &input) {
 		return
 	}
-	raw := input.URL
-	if raw == "" && input.ID != "" {
-		s.mu.Lock()
-		for _, camera := range s.store.Cameras {
-			if camera.ID == input.ID {
-				raw, _ = unprotectSecret(camera.Secret)
-				break
-			}
+	s.mu.Lock()
+	var saved Camera
+	for _, camera := range s.store.Cameras {
+		if input.ID != "" && camera.ID == input.ID {
+			saved = camera
+			break
 		}
-		s.mu.Unlock()
 	}
-	address, err := url.Parse(raw)
-	if err != nil {
-		bad(w, 400, "Ungültige RTSP-Adresse")
+	if input.ID != "" && saved.ID == "" {
+		s.mu.Unlock()
+		bad(w, 404, "Kamera nicht gefunden")
 		return
 	}
+	raw, _, err := s.cameraAddressLocked(saved, input.URL, input.cameraAccessInput)
+	s.mu.Unlock()
+	if err != nil {
+		bad(w, 400, err.Error())
+		return
+	}
+	address, _ := url.Parse(raw)
 	var creds *DiscoveryCredentials
 	if address.User != nil {
 		password, _ := address.User.Password()

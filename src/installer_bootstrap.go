@@ -61,7 +61,7 @@ func provisionInstaller(s *Server, password string, lan, streams bool) error {
 				continue
 			}
 			for _, v := range s.store.Streams {
-				if v.CameraID == c.ID && v.Enabled {
+				if !v.ViewOnly && v.CameraID == c.ID && v.Enabled {
 					s.store.Cameras[i].AutoStart = true
 					break
 				}

@@ -32,10 +32,13 @@ function networkSearchPanel(){
         <small>${esc((model.discoveryNetworks||[]).map(network=>network.interface+' · '+network.cidr).join(' | '))}</small></div>
         <div class="field"><label for="discoveryPorts">HTTP-Ports der Herstellersuche</label><input id="discoveryPorts" value="${esc(model.discoveryPorts)}" placeholder="80,443" ${disabled}><small>Port 443 verwendet HTTPS.</small></div>
       </div>
-      <div class="toolbar search-access-bar sectiongap">
+    </div>
+    <div class="panelbody">
+      <div class="toolbar search-access-bar">
         <div class="field"><label for="discoveryCredentialId">Zugang für diese Suche</label><select id="discoveryCredentialId" ${disabled}><option value="">Ohne Zugang</option>${(model.discoveryCredentials?.profiles||[]).map(p=>`<option value="${esc(p.id)}" ${p.id===model.discoveryCredentialId?'selected':''}>${esc(p.description)} · ${esc(p.username)}</option>`).join('')}</select></div>
         <button class="btn" data-action="manage-credentials">Kamerazugänge verwalten</button>
       </div>
+      ${model.discoveryCredentialError?`<p class="notice error" role="status">${esc(model.discoveryCredentialError)}</p>`:''}
     </div>
     <div class="panelbody discovery-results-panel" ${model.discoveryReport||model.discoveryBusy?'':'hidden'}>
       <div id="discoveryProgress" class="search-progress" role="status" ${model.discoveryBusy?'':'hidden'}>Suche wird vorbereitet …</div>
@@ -78,6 +81,12 @@ function streamActions(view){
 }
 
 function editorOutput(view){
+  if(view.viewOnly){
+    const used=outputs().filter(output=>output.viewIds.includes(view.id));
+    return `<p>${used.length?'Verwendet in '+used.map(output=>esc(output.name)).join(', ')+'.':'Diese Ansicht kann im Stream-Assistenten einer RTSP-Ausgabe zugeordnet werden.'}</p>
+      <div class="toolbar sectiongap"><button class="btn sm" data-action="page" data-value="streams">Ausgabestreams öffnen</button>
+      ${trashButton('delete-stream',view.id,'Ansicht löschen')}</div>`;
+  }
   return `<label class="stream-switch"><input type="checkbox" id="go1984Compatibility" ${view.go1984Compatibility?'checked':''}>go1984-Kompatibilität</label>
     <details class="sectiongap"><summary>Wann ist diese Option sinnvoll?</summary><p>Bei Bildfehlern in go1984 codiert Spherelay jedes H.264-Bild als einen Slice. Dafür verwendet diese Ansicht einen Encoder-Thread. Das kann bei großen Ansichten die verfügbare Bildrate begrenzen.</p></details>
     <div class="field sectiongap"><label>RTSP-Adresse</label><div class="urlcode">${esc(streamAddress(view.id))}</div></div>
@@ -155,7 +164,7 @@ async function openStreamDiagnostics(viewId){
 
 function backupPanel(){
   return `<section class="panel sectiongap"><div class="panelhead"><h2>Konfiguration</h2></div><div class="panelbody">
-    <p>Sichere Kameras, Ansichten und Einstellungen. Kamerapasswörter und URL-Parameter werden ausgelassen.</p>
+    <p>Sichere Kameras, Ansichten, Ausgabestreams und Einstellungen. Kamerapasswörter und URL-Parameter werden ausgelassen.</p>
     <div class="toolbar sectiongap"><a class="btn" href="/api/config/backup" download>Konfiguration sichern</a>
     <button class="btn" data-operations="restore">Wiederherstellen</button><input id="restoreConfiguration" type="file" accept=".json,application/json" hidden></div>
   </div></section>`;
@@ -166,7 +175,7 @@ async function prepareConfigurationRestore(file){
   if(file.size>1048576)throw Error('Die Konfigurationsdatei ist zu groß.');
   const backup=JSON.parse(await file.text());
   if(backup.format!==1||!Array.isArray(backup.cameras)||!Array.isArray(backup.streams))throw Error('Ungültige Spherelay-Sicherung.');
-  showDialog('Konfiguration wiederherstellen',`<p>Ersetzt die gespeicherte Konfiguration durch ${backup.cameras.length} Kameras und ${backup.streams.length} Ansichten sowie die Netzwerk- und Protokolleinstellungen.</p><p>Nur passende vorhandene Kamerazugänge bleiben nutzbar. Fehlende Zugangsdaten musst du neu eingeben.</p>`,'Wiederherstellen',async()=>{
+  showDialog('Konfiguration wiederherstellen',`<p>Ersetzt die gespeicherte Konfiguration durch ${backup.cameras.length} Kameras, ${backup.streams.length} Ansichten und ${backup.outputs?.length||0} neue Ausgabestreams sowie die Netzwerk- und Protokolleinstellungen.</p><p>Nur passende vorhandene Kamerazugänge bleiben nutzbar. Fehlende Zugangsdaten musst du neu eingeben.</p>`,'Wiederherstellen',async()=>{
     const result=await api('config/restore','POST',backup);
     notify('Konfiguration gespeichert. '+result.missingCredentials+' Kamerazugänge neu einrichten.');
     return promptServiceRestart;

@@ -59,7 +59,13 @@ paths:
 	return p, os.WriteFile(p, []byte(cfg), 0600)
 }
 func (s *Server) ensureMedia() error {
+	s.mediaMu.Lock()
+	defer s.mediaMu.Unlock()
 	s.mu.Lock()
+	if s.shuttingDown {
+		s.mu.Unlock()
+		return context.Canceled
+	}
 	if s.media != nil && s.media.Cmd != nil && s.media.Cmd.ProcessState == nil {
 		s.mu.Unlock()
 		return nil
@@ -90,6 +96,15 @@ func (s *Server) ensureMedia() error {
 	}
 	p := &Process{Cmd: cmd, Since: time.Now(), Done: make(chan struct{}), LogLevel: level}
 	s.mu.Lock()
+	if s.shuttingDown {
+		s.mu.Unlock()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		if logfile != nil {
+			_ = logfile.Close()
+		}
+		return context.Canceled
+	}
 	s.media = p
 	s.mu.Unlock()
 	s.log("MediaMTX gestartet")
@@ -176,7 +191,7 @@ func (s *Server) startCamera(cameraID string) (int, error) {
 		}
 	}
 	for _, v := range s.store.Streams {
-		if v.CameraID == cameraID && v.Enabled && !v.Paused {
+		if !v.ViewOnly && v.CameraID == cameraID && v.Enabled && !v.Paused {
 			views = append(views, v)
 		}
 	}
@@ -203,7 +218,7 @@ func (s *Server) startCamera(cameraID string) (int, error) {
 	if original == "" {
 		return 0, fmt.Errorf("Kamera-RTSP-Adresse oder Zugangsdaten fehlen")
 	}
-	options, err := s.preparePipelineOptions(cam, views)
+	options, err := s.preparePipelineOptions(context.Background(), cam, views)
 	if err != nil {
 		return 0, fmt.Errorf("OSD-/Bildkreisvorbereitung fehlgeschlagen: %w", err)
 	}
@@ -300,6 +315,7 @@ func (s *Server) supervise(ctx context.Context) {
 				s.recordDiagnostic(diagnosticEvent{Component: "ffmpeg", Level: "warn", Camera: id, Message: "Automatischer Neustart: " + err.Error()})
 			}
 		}
+		s.superviseOutputs()
 		select {
 		case <-ctx.Done():
 			return
@@ -321,49 +337,62 @@ func ffmpegArgs(source, projection string, views []Stream, configuration ...pipe
 			maxFPS = v.FPS
 		}
 	}
-	crop := ""
-	if projection == "fisheye" {
-		crop = ",crop='min(iw,ih):min(iw,ih)'"
-		if options.Circle.Radius > 0 && options.Circle.Radius < .995 {
-			c := options.Circle
-			crop += fmt.Sprintf(",crop=iw*%.6f:ih*%.6f:iw*%.6f:ih*%.6f", c.Radius, c.Radius, c.X-c.Radius/2, c.Y-c.Radius/2)
-		}
-	}
-	fmt.Fprintf(&f, "[0:v]fps=%d%s,split=%d", maxFPS, crop, n)
+	fmt.Fprintf(&f, "[0:v]fps=%d%s,split=%d", maxFPS, cameraCrop(projection, options.Circle), n)
 	for i := 0; i < n; i++ {
 		fmt.Fprintf(&f, "[a%d]", i)
 	}
-	input := "fisheye"
-	if projection == "equirect" {
-		input = "equirect"
-	}
 	for i, v := range views {
-		if projection == "fisheye" {
-			v = constrainFisheye(v)
-		}
-		fmt.Fprintf(&f, ";[a%d]v360=input=%s:output=flat:interp=lanczos:w=%d:h=%d:yaw=%.4f:pitch=%.4f:roll=%.4f:h_fov=%.6f:v_fov=%.6f,setsar=1,fps=%d%s", i, input, v.Width, v.Height, v.Yaw, v.Pitch, v.Roll, v.FOV, verticalFOV(v), v.FPS, mirrorFilters(v))
-		if effectiveOSD(v).Color == "auto" {
-			fmt.Fprintf(&f, "[osd%dbase]", i)
-			f.WriteString(adaptiveOSDGraph(v, options, i))
-		} else {
-			fmt.Fprintf(&f, "%s,format=yuv420p[v%d]", osdFilters(v, options), i)
-		}
+		fmt.Fprintf(&f, ";[a%d]%s", i, viewFilter(projection, v, options, i))
 	}
 	args = append(args, "-filter_complex", f.String())
 	for i, v := range views {
-		args = append(args, "-map", fmt.Sprintf("[v%d]", i), "-an", "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast", "-crf", "18", "-tune", "zerolatency", "-g", strconv.Itoa(v.FPS*2))
-		if v.Go1984Compatibility {
-			args = append(args, "-x264-params", "threads=1:sliced-threads=0:slices=1", "-pkt_size", "1200")
-		}
-		args = append(args, "-f", "rtsp", "-rtsp_transport", "tcp", "rtsp://127.0.0.1:8554/"+v.ID)
+		args = append(args, "-map", fmt.Sprintf("[v%d]", i))
+		args = append(args, rtspEncoderArgs(v.ID, v.FPS, v.Go1984Compatibility)...)
 	}
 	return args
+}
+
+func cameraCrop(projection string, circle LensCircle) string {
+	if projection != "fisheye" {
+		return ""
+	}
+	crop := ",crop='min(iw,ih):min(iw,ih)'"
+	if circle.Radius > 0 && circle.Radius < .995 {
+		crop += fmt.Sprintf(",crop=iw*%.6f:ih*%.6f:iw*%.6f:ih*%.6f", circle.Radius, circle.Radius, circle.X-circle.Radius/2, circle.Y-circle.Radius/2)
+	}
+	return crop
+}
+
+func viewFilter(projection string, view Stream, options pipelineOptions, index int) string {
+	input := "equirect"
+	if projection != "equirect" {
+		input = "fisheye"
+	}
+	if projection == "fisheye" {
+		view = constrainFisheye(view)
+	}
+	filter := fmt.Sprintf("v360=input=%s:output=flat:interp=lanczos:w=%d:h=%d:yaw=%.4f:pitch=%.4f:roll=%.4f:h_fov=%.6f:v_fov=%.6f,setsar=1,fps=%d%s", input, view.Width, view.Height, view.Yaw, view.Pitch, view.Roll, view.FOV, verticalFOV(view), view.FPS, mirrorFilters(view))
+	if effectiveOSD(view).Color == "auto" {
+		return filter + fmt.Sprintf("[osd%dbase]", index) + adaptiveOSDGraph(view, options, index)
+	}
+	return filter + osdFilters(view, options) + fmt.Sprintf(",format=yuv420p[v%d]", index)
+}
+
+func rtspEncoderArgs(id string, fps int, compatibility bool) []string {
+	args := []string{"-an", "-c:v", "libx264", "-profile:v", "high", "-preset", "veryfast", "-crf", "18", "-tune", "zerolatency", "-g", strconv.Itoa(fps * 2)}
+	if compatibility {
+		args = append(args, "-x264-params", "threads=1:sliced-threads=0:slices=1", "-pkt_size", "1200")
+	}
+	return append(args, "-f", "rtsp", "-rtsp_transport", "tcp", "rtsp://127.0.0.1:8554/"+id)
 }
 func (s *Server) stopPipeline(id string) *Process {
 	s.mu.Lock()
 	p := s.processes[id]
 	delete(s.processes, id)
 	s.mu.Unlock()
+	if p != nil && p.Cancel != nil {
+		p.Cancel()
+	}
 	if p != nil && p.Cmd != nil && p.Cmd.Process != nil {
 		_ = p.Cmd.Process.Kill()
 		s.log("Stream-Prozess gestoppt: " + id)
@@ -451,6 +480,8 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 var _ = io.Copy
 
 func (s *Server) stopMedia() {
+	s.mediaMu.Lock()
+	defer s.mediaMu.Unlock()
 	s.mu.Lock()
 	old := s.media
 	s.media = nil
@@ -477,9 +508,9 @@ func (s *Server) restartMediaAPI(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	media := s.media
 	running := make(map[string]*Process)
-	for _, camera := range s.store.Cameras {
-		if process := s.processes[camera.ID]; process != nil {
-			running[camera.ID] = process
+	for id, process := range s.processes {
+		if strings.HasPrefix(id, "cam-") || process.Output != nil {
+			running[id] = process
 		}
 	}
 	s.mu.Unlock()
@@ -499,7 +530,13 @@ func (s *Server) restartMediaAPI(w http.ResponseWriter, r *http.Request) {
 			s.log("FFmpeg nach MediaMTX-Neustart: " + err.Error())
 			continue
 		}
-		if _, err := s.startCamera(id); err != nil {
+		var err error
+		if process.Output != nil {
+			err = s.startOutput(id)
+		} else {
+			_, err = s.startCamera(id)
+		}
+		if err != nil {
 			failures++
 			s.log("FFmpeg nach MediaMTX-Neustart: " + err.Error())
 		}

@@ -171,6 +171,11 @@ func (s *Server) componentLogsAPI(w http.ResponseWriter, r *http.Request) {
 			pipelines[camera.ID] = level
 		}
 	}
+	for _, output := range s.store.Outputs {
+		if level := activeLogLevel(s.processes[output.ID]); level != "" {
+			pipelines[output.ID] = level
+		}
+	}
 	s.mu.Unlock()
 
 	file := ""

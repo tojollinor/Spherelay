@@ -31,6 +31,7 @@ type streamStatus struct {
 	LastOnline      *time.Time `json:"lastOnline,omitempty"`
 	NextRetry       *time.Time `json:"nextRetry,omitempty"`
 	SourceError     string     `json:"sourceError,omitempty"`
+	OfflineViews    int        `json:"offlineViews,omitempty"`
 }
 
 func (s *Server) streamStatusAPI(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +46,9 @@ func (s *Server) collectStreamStatuses(ctx context.Context) []streamStatus {
 	}
 	results := make([]streamStatus, 0, len(s.store.Streams))
 	for _, stream := range s.store.Streams {
+		if stream.ViewOnly {
+			continue
+		}
 		p := s.processes[stream.CameraID]
 		result := streamStatus{
 			ID: stream.ID, Address: "rtsp://127.0.0.1:8554/" + url.PathEscape(stream.ID),
@@ -78,6 +82,26 @@ func (s *Server) collectStreamStatuses(ctx context.Context) []streamStatus {
 		}
 		results = append(results, result)
 	}
+	for _, output := range s.store.Outputs {
+		p := s.processes[output.ID]
+		result := streamStatus{
+			ID: output.ID, Address: "rtsp://127.0.0.1:8554/" + url.PathEscape(output.ID),
+			PipelineRunning: p != nil, Enabled: output.Enabled, Paused: output.Paused,
+			State: "offline", Detail: "Stream gestoppt",
+		}
+		if previous := s.streamLastOnline[output.ID]; !previous.IsZero() {
+			result.LastOnline = &previous
+		}
+		if !output.Enabled {
+			result.Detail = "Stream deaktiviert"
+		} else if !output.Paused {
+			result.State, result.Detail = "unhealthy", "Ausgabe-Encoder nicht gestartet"
+			if p != nil && p.Output != nil {
+				result.OfflineViews = int(p.Output.offline.Load())
+			}
+		}
+		results = append(results, result)
+	}
 	s.mu.Unlock()
 
 	jobs := make(chan int)
@@ -97,6 +121,10 @@ func (s *Server) collectStreamStatuses(ctx context.Context) []streamStatus {
 				result.CheckedAt = time.Now()
 				if result.Online {
 					result.State = "online"
+					if result.OfflineViews > 0 {
+						result.State = "unhealthy"
+						result.Detail = fmt.Sprintf("RTSP erreichbar · %d Ansicht(en) offline", result.OfflineViews)
+					}
 					result.LastOnline = &result.CheckedAt
 					s.mu.Lock()
 					if s.streamLastOnline == nil {

@@ -77,7 +77,7 @@ func selectAppRelease(meta githubAppRelease) (appRelease, error) {
 		return appRelease{}, fmt.Errorf("GitHub bietet kein gültiges stabiles Release an")
 	}
 	result := appRelease{Version: target}
-	filename := "Spherelay-" + target + "-Windows-x64.exe"
+	filename := appUpdateBinary(target)
 	for _, asset := range meta.Assets {
 		if asset.Name != filename || asset.URL != appReleaseRepository+"/releases/download/"+meta.Tag+"/"+filename ||
 			asset.Size <= 0 || asset.Size > appUpdateMaxSize {
@@ -163,10 +163,19 @@ func (s *Server) appUpdateAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	newer := newerVersion(release.Version, version)
+	localZIP := false
+	var localError string
+	if directory := installedUpdateDirectory(); newer && directory != "" && release.URL != "" {
+		if err := readLocalAppUpdate(directory, release, io.Discard); err == nil {
+			localZIP = true
+		} else if !os.IsNotExist(err) {
+			localError = "Lokales ZIP konnte nicht bestätigt werden. Das Update ist über GitHub verfügbar."
+		}
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{
 		"installedVersion": version, "latestVersion": release.Version, "updateAvailable": newer,
 		"canInstall": newer && release.URL != "" && runtime.GOOS == "windows" && runtime.GOARCH == "amd64" && canRunWindowsAppUpdate(),
-		"hasBinary":  release.URL != "", "releasesURL": appReleaseRepository + "/releases", "lastUpdate": result,
+		"hasBinary":  release.URL != "", "localZIP": localZIP, "localError": localError, "releasesURL": appReleaseRepository + "/releases", "lastUpdate": result,
 	})
 }

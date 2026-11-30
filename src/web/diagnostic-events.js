@@ -13,7 +13,7 @@ function diagnosticsEventsPanel(){
     <label>Bis<input id="diagTo" type="datetime-local"></label>
     <label>Komponente<select id="diagComponent">${diagnosticOptions(eventComponents)}</select></label>
     <label>Kamera<select id="diagCamera">${diagnosticOptions(Object.fromEntries(camList().map(c=>[c.id,c.name])))}</select></label>
-    <label>Ansicht<select id="diagStream">${diagnosticOptions(Object.fromEntries(views().map(v=>[v.id,v.name]))).replace(`value="${esc(model.diagnosticStream||'')}"`,`value="${esc(model.diagnosticStream||'')}" selected`)}</select></label>
+    <label>Stream<select id="diagStream">${diagnosticOptions(Object.fromEntries([...legacyStreams(),...outputs()].map(v=>[v.id,v.name]))).replace(`value="${esc(model.diagnosticStream||'')}"`,`value="${esc(model.diagnosticStream||'')}" selected`)}</select></label>
     <label>Stufe<select id="diagLevel">${diagnosticOptions(eventLevels)}</select></label>
     <label>Verbindung<select id="diagStatus">${diagnosticOptions({active:'Aktiv',closed:'Geschlossen',error:'Fehler'})}</select></label>
   </div>

@@ -20,6 +20,7 @@ $art = Join-Path $PSScriptRoot 'art'
 $binary = Join-Path $stage 'Spherelay.exe'
 $installer = Join-Path $output "Spherelay-$version-Windows-x64-Setup.exe"
 $executable = Join-Path $output "Spherelay-$version-Windows-x64.exe"
+$updateArchive = Join-Path $output "Spherelay-$version-Windows-x64-Update.zip"
 $env:GOOS = 'windows'
 $env:GOARCH = 'amd64'
 $env:CGO_ENABLED = '0'
@@ -34,7 +35,8 @@ try {
     & $MakeNSIS /INPUTCHARSET UTF8 /V3 "/DVERSION=$version" "/DOUTPUT=$installer" "/DPAYLOAD=$stage" "/DART=$art" (Join-Path $PSScriptRoot 'setup.nsi')
     if ($LASTEXITCODE -ne 0) { throw 'Installer-Build fehlgeschlagen.' }
     Copy-Item -LiteralPath $binary -Destination $executable -Force
+    Compress-Archive -LiteralPath $executable -DestinationPath $updateArchive -Force
 } finally {
     Pop-Location
 }
-Get-FileHash -LiteralPath $executable,$installer -Algorithm SHA256
+Get-FileHash -LiteralPath $executable,$installer,$updateArchive -Algorithm SHA256

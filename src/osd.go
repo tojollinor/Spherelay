@@ -106,8 +106,11 @@ func filterFile(path string) string {
 	return "'" + strings.NewReplacer("\\", "/", ":", "\\:", "'", "'\\''").Replace(path) + "'"
 }
 
-func (s *Server) preparePipelineOptions(camera Camera, views []Stream) (pipelineOptions, error) {
-	options := pipelineOptions{Circle: s.cameraCircle(camera), Titles: map[string]string{}}
+func (s *Server) preparePipelineOptions(ctx context.Context, camera Camera, views []Stream) (pipelineOptions, error) {
+	options := pipelineOptions{Circle: s.cameraCircle(ctx, camera), Titles: map[string]string{}}
+	if err := ctx.Err(); err != nil {
+		return options, err
+	}
 	dir := filepath.Join(s.dataDir, "osd")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return options, err

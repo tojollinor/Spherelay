@@ -115,7 +115,7 @@ func (s *Server) importCameraSourceAPI(w http.ResponseWriter, r *http.Request) {
 		bad(w, 500, "Kamera konnte nicht verschlüsselt gespeichert werden")
 		return
 	}
-	camera := Camera{ID: "cam-" + token(6), Name: in.Name, URL: raw, Secret: secret, Projection: in.Projection, Enabled: true, AutoStart: false}
+	camera := Camera{ID: "cam-" + token(6), Name: in.Name, URL: raw, Secret: secret, CredentialID: profile.ID, Projection: in.Projection, Enabled: true, AutoStart: false}
 	s.store.Cameras = append(s.store.Cameras, camera)
 	if err := s.saveLocked(); err != nil {
 		s.store.Cameras = s.store.Cameras[:len(s.store.Cameras)-1]

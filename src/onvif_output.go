@@ -173,7 +173,16 @@ func (s *Server) serveONVIF(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	streams := append([]Stream(nil), s.store.Streams...)
+	var streams []Stream
+	for _, stream := range s.store.Streams {
+		if !stream.ViewOnly {
+			streams = append(streams, stream)
+		}
+	}
+	for _, output := range s.store.Outputs {
+		streams = append(streams, Stream{ID: output.ID, Name: output.Name, Width: output.Width, Height: output.Height,
+			FPS: output.FPS, Enabled: output.Enabled, Paused: output.Paused})
+	}
 	s.mu.Unlock()
 	var result string
 	var handled bool

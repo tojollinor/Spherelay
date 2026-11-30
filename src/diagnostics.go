@@ -97,7 +97,13 @@ func (s *Server) diagnosticsAPI(w http.ResponseWriter, r *http.Request) {
 	streams := make([]streamState, 0)
 	s.mu.Lock()
 	for _, view := range s.store.Streams {
+		if view.ViewOnly {
+			continue
+		}
 		streams = append(streams, streamState{view.ID, view.CameraID, view.Name, view.Enabled, s.processes[view.CameraID] != nil, "H264", view.Width, view.Height, view.FPS})
+	}
+	for _, output := range s.store.Outputs {
+		streams = append(streams, streamState{output.ID, "", output.Name, output.Enabled, s.processes[output.ID] != nil, "H264", output.Width, output.Height, output.FPS})
 	}
 	mediaVersion := ""
 	if component := s.components["mediamtx"]; component != nil {

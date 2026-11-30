@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"image/jpeg"
 	"math"
 	"sort"
@@ -159,7 +160,7 @@ func (s *Server) rememberCircle(id string, p *cameraPreview, data []byte) {
 	s.mu.Unlock()
 }
 
-func (s *Server) cameraCircle(camera Camera) LensCircle {
+func (s *Server) cameraCircle(ctx context.Context, camera Camera) LensCircle {
 	if camera.Projection != "fisheye" {
 		return defaultCircle()
 	}
@@ -187,6 +188,8 @@ func (s *Server) cameraCircle(camera Camera) LensCircle {
 			return defaultCircle()
 		}
 		select {
+		case <-ctx.Done():
+			return defaultCircle()
 		case <-timer.C:
 			return defaultCircle()
 		case <-changed:

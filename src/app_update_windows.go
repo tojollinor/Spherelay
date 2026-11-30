@@ -45,6 +45,14 @@ func installedAppUpdatePath() (string, error) {
 	return path, nil
 }
 
+func installedUpdateDirectory() string {
+	path, err := installedAppUpdatePath()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(path), "Update")
+}
+
 func updateReadyViews() []appUpdateView {
 	folder, err := windowsUpdateFolder(0x23)
 	if err != nil {
@@ -61,8 +69,13 @@ func updateReadyViews() []appUpdateView {
 	}
 	views := make([]appUpdateView, 0, len(settings.Streams))
 	for _, view := range settings.Streams {
-		if view.Enabled && backupID.MatchString(view.ID) {
+		if !view.ViewOnly && view.Enabled && backupID.MatchString(view.ID) {
 			views = append(views, appUpdateView{ID: view.ID, Name: view.Name})
+		}
+	}
+	for _, output := range settings.Outputs {
+		if output.Enabled && !output.Paused && outputIDPattern.MatchString(output.ID) {
+			views = append(views, appUpdateView{ID: output.ID, Name: output.Name})
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -198,7 +211,23 @@ func requestAppUpdate(target string) error {
 	return nil
 }
 
-func prepareAppUpdate(ctx context.Context, release appRelease, destination string) error {
+func prepareAppUpdate(ctx context.Context, release appRelease, destination, directory string) error {
+	if directory != "" {
+		file, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0700)
+		if err != nil {
+			return err
+		}
+		localErr := readLocalAppUpdate(directory, release, file)
+		if err := file.Close(); err != nil {
+			return err
+		}
+		if localErr == nil {
+			return verifyPreparedAppUpdate(ctx, release, destination)
+		}
+		if err := os.Remove(destination); err != nil {
+			return err
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, release.URL, nil)
 	if err != nil {
 		return err
@@ -223,6 +252,10 @@ func prepareAppUpdate(ctx context.Context, release appRelease, destination strin
 	if closeErr != nil {
 		return closeErr
 	}
+	return verifyPreparedAppUpdate(ctx, release, destination)
+}
+
+func verifyPreparedAppUpdate(ctx context.Context, release appRelease, destination string) error {
 	check, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	output, err := backgroundCommandContext(check, destination, "--version").Output()
@@ -300,7 +333,11 @@ func applyWindowsAppUpdate(target string) error {
 	defer os.Remove(stage)
 	next := filepath.Join(stage, "next.exe")
 	defer os.Remove(next)
-	if err = prepareAppUpdate(ctx, release, next); err != nil {
+	updateDir := filepath.Join(filepath.Dir(installed), "Update")
+	if err = os.MkdirAll(updateDir, 0700); err != nil {
+		return err
+	}
+	if err = prepareAppUpdate(ctx, release, next, updateDir); err != nil {
 		return err
 	}
 	previouslyOnline := updateReadyViews()

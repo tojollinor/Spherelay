@@ -133,6 +133,12 @@ func (s *Server) useTransparentRTSPStart(target string) bool {
 	id := strings.Trim(address.Path, "/")
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if i := s.outputIndexLocked(id); i >= 0 {
+		if p := s.processes[id]; p != nil && p.Output != nil {
+			return p.Output.config.Go1984Compatibility
+		}
+		return s.store.Outputs[i].Go1984Compatibility
+	}
 	for _, view := range s.store.Streams {
 		if view.ID == id {
 			return view.Go1984Compatibility
@@ -242,7 +248,8 @@ func relayRTSPMessage(dst io.Writer, reader *bufio.Reader, response bool, trace 
 		case "PLAY":
 			target, version, ok := strings.Cut(targetAndVersion, " ")
 			base, track := strings.CutSuffix(target, "/trackID=0")
-			if ok && version == "RTSP/1.0" && track && strings.HasPrefix(base, "rtsp://"+rtspPlayTestAddress+"/view-") {
+			path, local := strings.CutPrefix(base, "rtsp://"+rtspPlayTestAddress+"/")
+			if ok && version == "RTSP/1.0" && track && local && (strings.HasPrefix(path, "view-") || outputIDPattern.MatchString(path)) {
 				start = "PLAY " + base + " " + version
 				target = base
 			}

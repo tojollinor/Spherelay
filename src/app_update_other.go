@@ -2,4 +2,5 @@
 
 package main
 
-func canRunWindowsAppUpdate() bool { return false }
+func canRunWindowsAppUpdate() bool     { return false }
+func installedUpdateDirectory() string { return "" }

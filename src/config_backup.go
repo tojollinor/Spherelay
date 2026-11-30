@@ -11,6 +11,7 @@ type configurationBackup struct {
 	Format       int                `json:"format"`
 	Cameras      []Camera           `json:"cameras"`
 	Streams      []Stream           `json:"streams"`
+	Outputs      []Output           `json:"outputs,omitempty"`
 	NetworkRTSP  bool               `json:"networkRtsp"`
 	NetworkONVIF bool               `json:"networkOnvif"`
 	LogLevels    componentLogLevels `json:"logLevels"`
@@ -33,10 +34,12 @@ func backupCameraURL(value string) string {
 func (s *Server) configurationBackupAPI(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	result := configurationBackup{Format: 1, Cameras: append([]Camera{}, s.store.Cameras...), Streams: append([]Stream{}, s.store.Streams...),
+		Outputs:     append([]Output{}, s.store.Outputs...),
 		NetworkRTSP: s.store.NetworkRTSP, NetworkONVIF: s.store.NetworkONVIF, LogLevels: s.store.LogLevels}
 	s.mu.Unlock()
 	for i := range result.Cameras {
 		result.Cameras[i].Secret = ""
+		result.Cameras[i].CredentialID = ""
 		result.Cameras[i].URL = backupCameraURL(result.Cameras[i].URL)
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -49,14 +52,14 @@ func (s *Server) configurationRestoreAPI(w http.ResponseWriter, r *http.Request)
 	if !readReq(w, r, &input) {
 		return
 	}
-	if input.Format != 1 || input.NetworkONVIF && !input.NetworkRTSP || len(input.Cameras) > 512 || len(input.Streams) > 2048 {
+	if input.Format != 1 || input.NetworkONVIF && !input.NetworkRTSP || len(input.Cameras) > 512 || len(input.Streams) > 2048 || len(input.Outputs) > 2048 {
 		bad(w, 400, "Ungültiges oder nicht unterstütztes Sicherungsformat")
 		return
 	}
 	known := make(map[string]bool, len(input.Cameras)+len(input.Streams))
 	for _, camera := range input.Cameras {
 		if !backupID.MatchString(camera.ID) || !strings.HasPrefix(camera.ID, "cam-") || known[camera.ID] ||
-			strings.TrimSpace(camera.Name) == "" || len(camera.Name) > 80 || camera.Secret != "" ||
+			strings.TrimSpace(camera.Name) == "" || len(camera.Name) > 80 || camera.Secret != "" || camera.CredentialID != "" ||
 			(camera.Projection != "fisheye" && camera.Projection != "equirect") ||
 			(camera.URL != "" && backupCameraURL(camera.URL) != camera.URL) {
 			bad(w, 400, "Ungültige Kamera in der Sicherung")
@@ -71,6 +74,13 @@ func (s *Server) configurationRestoreAPI(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		known[view.ID] = true
+	}
+	for _, output := range input.Outputs {
+		if !outputIDPattern.MatchString(output.ID) || known[output.ID] || !validOutput(output, input.Streams) {
+			bad(w, 400, "Ungültiger Ausgabestream in der Sicherung")
+			return
+		}
+		known[output.ID] = true
 	}
 	if input.LogLevels.MediaMTX != "" && !validLogLevel(input.LogLevels.MediaMTX) ||
 		input.LogLevels.FFmpeg != "" && !validLogLevel(input.LogLevels.FFmpeg) {
@@ -93,13 +103,14 @@ func (s *Server) configurationRestoreAPI(w http.ResponseWriter, r *http.Request)
 		camera := &input.Cameras[i]
 		current := credentials[camera.ID]
 		if current.Secret != "" && backupCameraURL(current.URL) == camera.URL {
-			camera.Secret, camera.URL = current.Secret, current.URL
+			camera.Secret, camera.URL, camera.CredentialID = current.Secret, current.URL, current.CredentialID
 		} else {
 			camera.AutoStart = false
 			missing++
 		}
 	}
 	s.store.Cameras, s.store.Streams = input.Cameras, input.Streams
+	s.store.Outputs = input.Outputs
 	s.store.NetworkRTSP, s.store.NetworkONVIF = input.NetworkRTSP, input.NetworkONVIF
 	s.store.LogLevels = input.LogLevels
 	if err := s.saveLocked(); err != nil {

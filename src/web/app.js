@@ -1,11 +1,13 @@
 'use strict';
 const root=document.getElementById('root');
-let model={page:'dashboard',state:null,info:null,cameraId:'',viewId:'',discover:[],discoveryReport:null,discoveryBusy:false,discoveryNetworks:null,discoveryNetwork:'',discoveryPorts:'80,443',discoveryCredentials:null,discoveryCredentialId:'',discoveryUseCredentials:false,logs:[],overlayDrag:false,changed:false};
+let model={page:'dashboard',state:null,info:null,cameraId:'',viewId:'',discover:[],discoveryReport:null,discoveryBusy:false,discoveryNetworks:null,discoveryNetwork:'',discoveryPorts:'80,443',discoveryCredentials:null,discoveryCredentialId:null,logs:[],overlayDrag:false,changed:false};
 const colors=['#65c7ea','#f8c261','#85d8a6','#b49aef','#f39094','#e1cf7e','#70b2fa','#f1a1e7'];
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const color=i=>colors[i%colors.length];
 const camList=()=>model.state?.cameras||[];
 const views=()=>model.state?.streams||[];
+const outputs=()=>model.state?.outputs||[];
+const legacyStreams=()=>views().filter(v=>!v.viewOnly);
 const selectedCam=()=>camList().find(c=>c.id===model.cameraId);
 const camViews=()=>views().filter(v=>v.cameraId===model.cameraId);
 const selectedView=()=>camViews().find(v=>v.id===model.viewId);
@@ -18,9 +20,9 @@ function rememberRoute(push=false){const q=new URLSearchParams();if(model.page==
 async function navigate(page){if(page==='editor'&&model.page!=='editor')invalidateEditorThumbnails();model.page=page;model.changed=false;stopEditorPreview();rememberRoute(true);await loadState()}
 async function loadState(){const generation=++stateLoadGeneration;try{const state=await api('state');if(generation!==stateLoadGeneration)return;model.state=state;
  if(model.page==='cameras'||model.discoveryNetworks===null){try{model.discoveryNetworks=(await api('discovery/networks')).networks||[]}catch{model.discoveryNetworks=[]}}
- if(model.page==='cameras'||model.discoveryCredentials===null){try{model.discoveryCredentials=await api('discovery/credentials');if(!model.discoveryCredentials.profiles?.some(p=>p.id===model.discoveryCredentialId))model.discoveryCredentialId=model.discoveryCredentials.profiles?.[0]?.id||'';model.discoveryUseCredentials=!!model.discoveryCredentials.hasPassword}catch{model.discoveryCredentials={hasPassword:false,username:''}}}
+ if(model.page==='cameras'||model.discoveryCredentials===null)await refreshCredentialMetadata();
  if(model.page==='system'){try{model.logs=(await api('logs')).lines||[]}catch{}}
- if(generation!==stateLoadGeneration)return;if(!camList().some(c=>c.id===model.cameraId))model.cameraId=camList()[0]?.id||'';if(!camViews().some(s=>s.id===model.viewId))model.viewId=camViews()[0]?.id||'';model.changed=false;render();if(model.savedRestartCamera){const id=model.savedRestartCamera;model.savedRestartCamera='';promptCameraRestart(id)}return true
+ if(generation!==stateLoadGeneration)return;if(!camList().some(c=>c.id===model.cameraId))model.cameraId=camList()[0]?.id||'';if(!camViews().some(s=>s.id===model.viewId))model.viewId=camViews()[0]?.id||'';model.changed=false;render();if(model.savedRestart){const {cameraIds,outputIds}=model.savedRestart;delete model.savedRestart;promptFFmpegRestart(cameraIds,outputIds)}return true
  }catch(e){if(generation!==stateLoadGeneration)return;if(e.message.includes('Anmeldung'))showAuth(false);else notify(e.message,true);return false}}
 window.addEventListener('hashchange',async()=>{
   if(model.page==='editor'&&model.changed){
@@ -62,7 +64,7 @@ function dashboard(){
     <div class="list">${cameras.length?cameras.map(cameraCard).join(''):'<div class="empty">Füge eine Kamera per Netzwerksuche oder RTSP-Adresse hinzu.</div>'}</div></section>`;
   return pageTop('Dashboard','Kameras, virtuelle Streams und Systemstatus','<button class="btn primary" data-action="add-camera">+ Kamera hinzufügen</button>')+
     `<div class="stats"><div class="stat"><small>Quellkameras</small><strong>${cameras.length}</strong></div>
-    <div class="stat"><small>Virtuelle Streams</small><strong>${views().length}</strong></div>
+    <div class="stat"><small>Virtuelle Streams</small><strong>${legacyStreams().length+outputs().length}</strong></div>
     <div class="stat"><small>Aktive Quellen</small><strong>${running}</strong><span>${state.mediaRunning?'MediaMTX läuft':'MediaMTX ist aus'}</span></div>
     <div class="stat"><small>Komponenten</small><strong>${2-missing.length}/2</strong><span>FFmpeg + MediaMTX</span></div></div>`+
     (setup?`<div class="cols">${cameraList}${setup}</div>`:cameraList);
@@ -115,7 +117,7 @@ function slider(key,title,value,min,max,step){return `<div class="sliderrow"><di
 function streamAddress(id){return 'rtsp://127.0.0.1:8555/'+encodeURIComponent(id)}
 
 function streamsPage(){
-  const rows=views().map((stream,index)=>{
+  const rows=legacyStreams().map((stream,index)=>{
     const camera=camList().find(item=>item.id===stream.cameraId);
     const status=model.health?.get(stream.id);
     return `<div class="item stream-row" data-stream-status="${esc(stream.id)}">
@@ -132,8 +134,9 @@ function streamsPage(){
         ${trashButton('delete-stream',stream.id,'Ansicht löschen')}</div>
     </div>`;
   }).join('');
-  return pageTop('Ausgabestreams','RTSP-Adressen und Status deiner virtuellen Ansichten','<button class="btn" data-action="reload">Aktualisieren</button>')+
-    `<section class="panel"><div class="panelhead"><h2>Virtuelle Streams</h2><span>${views().length}</span></div>${rows||'<div class="empty">Noch keine virtuellen Streams angelegt.</div>'}</section>`;
+  const items=outputs().map(outputRow).join('')+rows;
+  return pageTop('Ausgabestreams','Eine bis vier Ansichten pro RTSP-Stream','<button class="btn primary" data-output-action="create">+ Stream erstellen</button>')+
+    `<section class="panel"><div class="panelhead"><h2>Virtuelle Streams</h2><span>${legacyStreams().length+outputs().length}</span></div>${items||'<div class="empty">Noch keine Ausgabestreams. Erstelle einen Stream aus gespeicherten Ansichten.</div>'}</section>`;
 }
 const logLevelLabels={warn:'Warnung',info:'Info',debug:'Debug'};
 const diagnosisTabs=[['events','Ereignisse'],['app','Spherelay'],['mediamtx','MediaMTX'],['ffmpeg','FFmpeg']];
@@ -210,7 +213,7 @@ async function pollStreamStatuses(){
       if(status)badge.classList.add(status.state);
       const diagnostic=row.querySelector('[data-stream-diagnostic]');
       if(diagnostic)diagnostic.hidden=status?.state!=='unhealthy';
-      const detail=status?.online?'RTSP-Videospur erreichbar':status?.sourceError?'Kameraquelle nicht verfügbar':status?.detail;
+      const detail=status?.online&&!status.offlineViews?'RTSP-Videospur erreichbar':status?.sourceError?'Kameraquelle nicht verfügbar':status?.detail;
       row.querySelector('[data-stream-detail]').textContent=status?[
         detail,
         status.lastOnline&&!status.online&&('Zuletzt online '+time(status.lastOnline)),
@@ -268,12 +271,15 @@ function promptMediaRestart(later=false){
   });
   if(later)dialog.querySelector('#dialogCancel').textContent='Später';
 }
-function promptFFmpegRestart(cameraIds=null){
+function promptFFmpegRestart(cameraIds=null,outputIds=[]){
   const ids=cameraIds||[document.getElementById('logCamera')?.value].filter(Boolean);
   const cameras=camList().filter(camera=>ids.includes(camera.id));
-  if(!cameras.length)return;
-  const dialog=showDialog('FFmpeg neu starten?',`<p>${cameras.map(camera=>esc(camera.name)).join(', ')}. Laufende Ansichten dieser Kameras werden kurz unterbrochen.</p>`,'Jetzt neu starten',async()=>{
+  const affected=outputs().filter(output=>outputIds.includes(output.id));
+  if(!cameras.length&&!affected.length)return;
+  const names=[...cameras,...affected].map(item=>esc(item.name)).join(', ');
+  const dialog=showDialog('FFmpeg neu starten?',`<p>${names} · Die betroffenen Ausgaben werden kurz unterbrochen.</p>`,'Jetzt neu starten',async()=>{
     for(const camera of cameras)await api('pipeline/restart','POST',{cameraId:camera.id});
+    for(const output of affected)await api('outputs/control','POST',{id:output.id,action:'restart'});
     notify('FFmpeg neu gestartet.');
   });
   dialog.querySelector('#dialogCancel').textContent='Später';
@@ -292,7 +298,7 @@ async function saveLogLevels(){
     delete level.dataset.changed;
     level.dataset.saved=selected;
     notify('Logstufe gespeichert');
-    const component=await api('logs/components?'+new URLSearchParams({component:source,cameraId:document.getElementById('logCamera')?.value||''}));if(source==='mediamtx'&&component.mediaActive&&component.mediaActive!==selected)promptMediaRestart(true);if(source==='ffmpeg')promptFFmpegRestart(Object.keys(component.pipelines).filter(id=>component.pipelines[id]!==selected));
+    const component=await api('logs/components?'+new URLSearchParams({component:source,cameraId:document.getElementById('logCamera')?.value||''}));if(source==='mediamtx'&&component.mediaActive&&component.mediaActive!==selected)promptMediaRestart(true);if(source==='ffmpeg'){const ids=Object.keys(component.pipelines).filter(id=>component.pipelines[id]!==selected);promptFFmpegRestart(ids,ids)}
   }finally{
     delete save.dataset.saving;
     level.disabled=false;
@@ -309,7 +315,19 @@ function updateDiagnosis(){
 function render(){stopStreamPolling();stopEditorPreview();if(!model.state)return;rememberRoute();const pages={dashboard,cameras:cameraPage,editor:editorPage,streams:streamsPage,system:systemPage};root.innerHTML=`<div class="layout">${nav()}<main class="main">${(pages[model.page]||dashboard)()}</main></div>`;if(model.page==='editor'){fitEditorWorkspace();restoreEditorThumbnails();refreshImages()}if(model.page==='system'){pollComponents();refreshWindowsIntegration();updateDiagnosis();diagnosisPollTimer=setInterval(updateDiagnosis,5000)}if(['streams','cameras','dashboard'].includes(model.page))pollStreamStatuses()}
 function showDialog(title,body,saveText,onSave){document.getElementById('dialogModal')?.remove();const dia=document.createElement('dialog');dia.id='dialogModal';dia.style.cssText='border:1px solid #3d5a67;border-radius:16px;background:#14232e;color:#ecf5f6;padding:22px;width:min(540px,calc(100% - 26px));box-shadow:0 20px 80px #000b';dia.innerHTML=`<form id="dialogForm"><h2>${title}</h2><div style="margin:17px 0">${body}</div><div class="toolbar" style="justify-content:flex-end"><button class="btn" type="button" id="dialogCancel">Abbrechen</button><button class="btn primary" type="submit">${saveText}</button></div></form>`;document.body.appendChild(dia);dia.showModal();dia.querySelector('#dialogCancel').onclick=()=>dia.close();dia.querySelector('form').onsubmit=async e=>{e.preventDefault();try{const after=await onSave(dia);dia.close();await loadState();if(typeof after==="function")after()}catch(ex){notify(ex.message,true)}};dia.addEventListener('close',()=>dia.remove());return dia}
 
-async function refreshCredentialMetadata(){model.discoveryCredentials=await api('discovery/credentials');if(!model.discoveryCredentials.profiles.some(p=>p.id===model.discoveryCredentialId))model.discoveryCredentialId=model.discoveryCredentials.profiles[0]?.id||'';}
+async function refreshCredentialMetadata(){
+ try{
+   model.discoveryCredentials=await api('discovery/credentials');
+   model.discoveryCredentialError='';
+   const profiles=model.discoveryCredentials.profiles||[];
+   if(model.discoveryCredentialId===null)model.discoveryCredentialId=profiles[0]?.id||'';
+   else if(model.discoveryCredentialId&&!profiles.some(p=>p.id===model.discoveryCredentialId))model.discoveryCredentialId='';
+ }catch(error){
+   model.discoveryCredentials={profiles:[]};
+   model.discoveryCredentialId=null;
+   model.discoveryCredentialError='Kamerazugänge konnten nicht geladen werden. '+error.message;
+ }
+}
 function credentialManager(editId='',confirmId=''){
  document.getElementById('credentialManager')?.remove();
  const profiles=model.discoveryCredentials?.profiles||[];const edit=profiles.find(p=>p.id===editId);
@@ -318,7 +336,7 @@ function credentialManager(editId='',confirmId=''){
  document.body.appendChild(dialog);dialog.showModal();
  dialog.addEventListener('close',()=>dialog.remove());
  dialog.addEventListener('click',async e=>{const button=e.target.closest('[data-profile-action]');if(!button)return;e.stopPropagation();const action=button.dataset.profileAction,id=button.dataset.id;try{if(action==='close'){dialog.close();return}if(action==='edit'){credentialManager(id);return}if(action==='new'){credentialManager();return}if(action==='delete'){credentialManager(editId,id);return}if(action==='delete-confirm'){await api('discovery/credentials','DELETE',{id});await refreshCredentialMetadata();render();credentialManager();notify('Zugang entfernt')}}catch(error){notify(error.message,true)}});
- dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();try{const input={id:edit?.id||'',description:dialog.querySelector('#profileDescription').value,username:dialog.querySelector('#profileUsername').value,password:dialog.querySelector('#profilePassword').value};model.discoveryCredentials=await api('discovery/credentials','POST',input);dialog.querySelector('#profilePassword').value='';model.discoveryCredentialId=edit?.id||model.discoveryCredentials.profiles.at(-1)?.id||'';render();credentialManager();notify('Zugang verschlüsselt gespeichert')}catch(error){notify(error.message,true)}};
+ dialog.querySelector('form').onsubmit=async e=>{e.preventDefault();try{const input={id:edit?.id||'',description:dialog.querySelector('#profileDescription').value,username:dialog.querySelector('#profileUsername').value,password:dialog.querySelector('#profilePassword').value};model.discoveryCredentials=await api('discovery/credentials','POST',input);model.discoveryCredentialError='';dialog.querySelector('#profilePassword').value='';model.discoveryCredentialId=edit?.id||model.discoveryCredentials.profiles.at(-1)?.id||'';render();credentialManager();notify('Zugang verschlüsselt gespeichert')}catch(error){notify(error.message,true)}};
 }
 function cameraBrand(manufacturer){
  const brand=(manufacturer||'').replace(/\s*\(Modellkennung\)$/i,'').trim();
@@ -332,7 +350,7 @@ document.body.addEventListener('error',e=>{if(e.target.matches?.('.product-visua
 async function getCameraDetails(address){
  const device=model.discover.find(d=>d.address===address);if(!device)return;if(device.method==='RTSP'&&device.rtspAddress){cameraDialog(null,{url:device.rtspAddress,name:device.model});return}
  const profiles=model.discoveryCredentials?.profiles||[];
- const credentialId=model.discoveryCredentialId||(profiles.length===1?profiles[0].id:'');
+ const credentialId=model.discoveryCredentialId??(profiles.length===1?profiles[0].id:'');
  if(!credentialId){notify(profiles.length?'Bitte einen gespeicherten Kamerazugang auswählen.':'Bitte einen Kamerazugang hinterlegen.',true);if(!profiles.length)credentialManager();return}
  if(device.details?.credentialId===credentialId&&Date.now()-(device.detailsAt||model.discoveryStartedAt)<19*60*1000){
    cameraImportDialog(device.details,device);return;
@@ -373,21 +391,48 @@ function cameraImportDialog(details,device){
 }
 
 function cameraDialog(camera=null,suggestion=null){
+  const profiles=model.discoveryCredentials?.profiles||[];
+  const current=profiles.find(profile=>profile.id===camera?.credentialId);
+  const payload=d=>{
+    const selection=d.querySelector('#camAccess').value;
+    const profile=selection.startsWith('profile:');
+    const result={id:camera?.id||'',url:d.querySelector('#camURL').value.trim(),
+      accessMode:profile?'profile':selection};
+    if(profile)result.credentialId=selection.slice('profile:'.length);
+    if(selection==='custom'){
+      result.username=d.querySelector('#camUsername').value;
+      result.password=d.querySelector('#camPassword').value;
+    }
+    return result;
+  };
   const modal=showDialog(camera?'Kamera bearbeiten':'Kamera hinzufügen',`<div class="formgrid">
     <div class="field full"><label for="camName">Name</label><input id="camName" value="${esc(camera?.name||suggestion?.name||('Kamera '+String(camList().length+1).padStart(2,'0')))}" required maxlength="80"></div>
-    <div class="field full"><label for="camURL">RTSP-Adresse ${camera?'(leer lassen für die bisherige Adresse)':''}</label><input id="camURL" value="${esc(suggestion?.url||'')}" placeholder="rtsp://192.168.1.100:554/…" ${camera?'':'required'} autocomplete="off"></div>
+    <div class="field full"><label for="camURL">RTSP-Adresse</label><input id="camURL" value="${esc(camera?.url||suggestion?.url||'')}" placeholder="rtsp://192.168.1.100:554/…" required autocomplete="off"></div>
+    <div class="field full"><label for="camAccess">Kamerazugang</label><select id="camAccess">
+      <option value="${camera?'keep':''}">${camera?(current?'Beibehalten · '+esc(current.description):'Bisherigen Zugang beibehalten'):'Aus der RTSP-Adresse übernehmen'}</option>
+      <option value="none">Ohne Zugangsdaten</option>${profiles.map(profile=>`<option value="profile:${esc(profile.id)}">${esc(profile.description)} · ${esc(profile.username)}</option>`).join('')}
+      <option value="custom">Benutzerdefiniert</option>
+    </select>${model.discoveryCredentialError?`<small>${esc(model.discoveryCredentialError)}</small>`:''}</div>
+    <div id="camCustomAccess" class="formgrid full" hidden>
+      <div class="field"><label for="camUsername">Benutzername</label><input id="camUsername" maxlength="128" autocomplete="off"></div>
+      <div class="field"><label for="camPassword">Passwort</label><input id="camPassword" type="password" maxlength="1024" autocomplete="new-password"></div>
+    </div>
     <div class="field full"><label for="camProj">Quellprojektion</label><select id="camProj"><option value="fisheye" ${camera?.projection!=='equirect'?'selected':''}>Fisheye (rundes Bild)</option><option value="equirect" ${camera?.projection==='equirect'?'selected':''}>Equirectangular (360° Panorama)</option></select></div>
     </div><p id="cameraTestResult" class="camera-test-result" role="status"></p><button type="button" class="btn" id="testCameraConnection">Verbindung testen</button>`,
     camera?'Speichern':'Kamera erstellen',async d=>{
-      const saved=await api('cameras','POST',{id:camera?.id||'',name:d.querySelector('#camName').value,url:d.querySelector('#camURL').value,projection:d.querySelector('#camProj').value});
-      return saved.restartRequired?()=>promptCameraRestart(saved.id):null;
+      const saved=await api('cameras','POST',{...payload(d),name:d.querySelector('#camName').value,projection:d.querySelector('#camProj').value});
+      return ()=>promptFFmpegRestart(saved.restartRequired?[saved.id]:[],saved.restartOutputs||[]);
     });
   const button=modal.querySelector('#testCameraConnection'), status=modal.querySelector('#cameraTestResult');const footer=modal.querySelector('form > .toolbar');footer.classList.add('camera-dialog-actions');footer.prepend(button);
+  modal.querySelector('#camAccess').addEventListener('change',event=>{
+    const custom=event.target.value==='custom';
+    modal.querySelector('#camCustomAccess').hidden=!custom;
+    modal.querySelector('#camUsername').required=custom;
+  });
   button.addEventListener('click',async()=>{
     button.disabled=true;status.textContent='Verbindung wird geprüft …';
     try{
-      const value=modal.querySelector('#camURL').value.trim();
-      const result=await api('cameras/test','POST',{id:camera?.id||'',url:value});
+      const result=await api('cameras/test','POST',payload(modal));
       status.textContent=result.ok?'Kamera erreichbar. Eine Videospur wurde gefunden. Die Wiedergabe wurde noch nicht geprüft.':'Verbindung konnte nicht bestätigt werden. '+result.detail;status.dataset.result=result.ok?'success':'error';
     }catch(err){status.textContent=err.message}
     finally{button.disabled=false}
@@ -407,12 +452,13 @@ async function saveEditorDraft(){
     roll:Number(document.getElementById('slide-roll').value),
     name:document.getElementById('viewName').value,
     fps:Number(document.getElementById('viewFPS').value),
-    go1984Compatibility:document.getElementById('go1984Compatibility').checked,
+    go1984Compatibility:document.getElementById('go1984Compatibility')?.checked??v.go1984Compatibility,
     yaw:Number(document.getElementById('slide-yaw').value),
     pitch:Number(document.getElementById('slide-pitch').value),
     fov:Number(document.getElementById('slide-fov').value)
   };
-  const saved=await api('streams','POST',changed);model.savedRestartCamera=saved.restartRequired?v.cameraId:'';
+  const saved=await api('streams','POST',changed);
+  model.savedRestart={cameraIds:saved.restartRequired?[v.cameraId]:[],outputIds:saved.restartOutputs||[]};
   const index=views().findIndex(view=>view.id===v.id);
   if(index>=0)views()[index]=changed;
   invalidateEditorThumbnails();

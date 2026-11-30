@@ -31,22 +31,24 @@ import (
 	"time"
 )
 
-const version = "1.0.1"
+const version = "1.1.0"
 const maxBody = 1 << 20
 
 //go:embed web/*
 var webAssets embed.FS
 
 type Camera struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	URL        string `json:"url,omitempty"`
-	Secret     string `json:"secret,omitempty"`
-	Projection string `json:"projection"`
-	Enabled    bool   `json:"enabled"`
-	AutoStart  bool   `json:"autoStart"`
+	CredentialID string `json:"credentialId,omitempty"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	URL          string `json:"url,omitempty"`
+	Secret       string `json:"secret,omitempty"`
+	Projection   string `json:"projection"`
+	Enabled      bool   `json:"enabled"`
+	AutoStart    bool   `json:"autoStart"`
 }
 type Stream struct {
+	ViewOnly            bool       `json:"viewOnly,omitempty"`
 	Paused              bool       `json:"paused,omitempty"`
 	Go1984Compatibility bool       `json:"go1984Compatibility,omitempty"`
 	MirrorHorizontal    bool       `json:"mirrorHorizontal"`
@@ -70,6 +72,7 @@ type Store struct {
 	PasswordHash   string             `json:"passwordHash"`
 	Cameras        []Camera           `json:"cameras"`
 	Streams        []Stream           `json:"streams"`
+	Outputs        []Output           `json:"outputs,omitempty"`
 	NetworkRTSP    bool               `json:"networkRtsp"`
 	NetworkONVIF   bool               `json:"networkOnvif"`
 	NetworkUI      bool               `json:"networkUi"`
@@ -80,6 +83,8 @@ type Session struct {
 	Expires time.Time
 }
 type Process struct {
+	Cancel    context.CancelFunc
+	Output    *outputPipeline
 	Streams   []Stream
 	Camera    Camera
 	LogLevel  string
@@ -90,6 +95,8 @@ type Process struct {
 }
 type Server struct {
 	mu                    sync.Mutex
+	mediaMu               sync.Mutex
+	shuttingDown          bool
 	store                 Store
 	dataDir               string
 	binDir                string
@@ -374,6 +381,13 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			cams[i].Secret = ""
 		}
 		streams := append([]Stream{}, s.store.Streams...)
+		outputs := append([]Output{}, s.store.Outputs...)
+		outputPending := map[string]bool{}
+		for _, output := range outputs {
+			if s.outputRestartPendingLocked(output) {
+				outputPending[output.ID] = true
+			}
+		}
 		nr := s.store.NetworkRTSP
 		no := s.store.NetworkONVIF
 		nu := s.store.NetworkUI
@@ -392,7 +406,11 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		mediaPending := s.media != nil && s.media.LogLevel != configuredLogLevel(s.store.LogLevels.MediaMTX)
 		media := s.media != nil
 		s.mu.Unlock()
-		writeJSON(w, 200, map[string]any{"version": version, "cameras": cams, "streams": streams, "networkRtsp": nr, "networkOnvif": no, "networkUi": nu, "viewerPassword": vp, "processes": procs, "mediaRunning": media, "cameraRestartPending": pending, "networkRestartPending": networkPending, "mediaRestartPending": mediaPending, "started": s.started, "ffmpeg": fileExists(s.ffmpegPath()), "mediamtx": fileExists(s.mediaPath())})
+		writeJSON(w, 200, map[string]any{"version": version, "cameras": cams, "streams": streams, "outputs": outputs, "outputLayouts": outputLayouts, "outputRestartPending": outputPending, "networkRtsp": nr, "networkOnvif": no, "networkUi": nu, "viewerPassword": vp, "processes": procs, "mediaRunning": media, "cameraRestartPending": pending, "networkRestartPending": networkPending, "mediaRestartPending": mediaPending, "started": s.started, "ffmpeg": fileExists(s.ffmpegPath()), "mediamtx": fileExists(s.mediaPath())})
+	case r.URL.Path == "/api/outputs" && (r.Method == "POST" || r.Method == "DELETE"):
+		s.outputAPI(w, r)
+	case r.URL.Path == "/api/outputs/control" && r.Method == "POST":
+		s.outputControlAPI(w, r)
 	case r.URL.Path == "/api/cameras" && r.Method == "POST":
 		s.cameraSave(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/cameras/") && r.Method == "DELETE":
@@ -521,6 +539,7 @@ func slug(v string) string {
 }
 func (s *Server) cameraSave(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		cameraAccessInput
 		ID         string `json:"id"`
 		Name       string `json:"name"`
 		URL        string `json:"url"`
@@ -537,19 +556,6 @@ func (s *Server) cameraSave(w http.ResponseWriter, r *http.Request) {
 		bad(w, 400, "Projektionsart ungültig")
 		return
 	}
-	var protected string
-	if in.URL != "" {
-		if !validRTSP(in.URL) {
-			bad(w, 400, "Nur gültige RTSP-/RTSPS-Adressen erlaubt")
-			return
-		}
-		var err error
-		protected, err = protectSecret(in.URL)
-		if err != nil {
-			bad(w, 500, "Speichern der Zugangsdaten fehlgeschlagen")
-			return
-		}
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previous := slices.Clone(s.store.Cameras)
@@ -560,17 +566,37 @@ func (s *Server) cameraSave(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if c == nil {
-		if strings.TrimSpace(in.URL) == "" {
-			bad(w, 400, "RTSP-Adresse erforderlich")
+	if c == nil && in.ID != "" {
+		bad(w, 404, "Kamera nicht gefunden")
+		return
+	}
+	// Preserve the encrypted value on metadata-only changes.
+	if in.URL != "" || in.Mode != "" || c == nil {
+		var existing Camera
+		if c != nil {
+			existing = *c
+		}
+		address, profileID, err := s.cameraAddressLocked(existing, in.URL, in.cameraAccessInput)
+		if err != nil {
+			bad(w, 400, err.Error())
 			return
 		}
-		s.store.Cameras = append(s.store.Cameras, Camera{ID: "cam-" + token(6), Enabled: true})
-		c = &s.store.Cameras[len(s.store.Cameras)-1]
-	}
-	if in.URL != "" {
-		c.Secret = protected
-		c.URL = maskURL(in.URL)
+		oldAddress, _ := unprotectSecret(existing.Secret)
+		if oldAddress != address {
+			existing.Secret, err = protectSecret(address)
+			if err != nil {
+				bad(w, 500, "Speichern der Zugangsdaten fehlgeschlagen")
+				return
+			}
+		}
+		existing.URL, existing.CredentialID = maskURL(address), profileID
+		if c != nil {
+			*c = existing
+		} else {
+			existing.ID, existing.Enabled = "cam-"+token(6), true
+			s.store.Cameras = append(s.store.Cameras, existing)
+			c = &s.store.Cameras[len(s.store.Cameras)-1]
+		}
 	}
 	c.Name = strings.TrimSpace(in.Name)
 	c.Projection = in.Projection
@@ -585,7 +611,7 @@ func (s *Server) cameraSave(w http.ResponseWriter, r *http.Request) {
 		preview.cancel()
 		delete(s.previews, c.ID)
 	}
-	writeJSON(w, 200, map[string]any{"id": c.ID, "restartRequired": s.cameraRestartPendingLocked(*c)})
+	writeJSON(w, 200, map[string]any{"id": c.ID, "restartRequired": s.cameraRestartPendingLocked(*c), "restartOutputs": s.pendingOutputsLocked(c.ID, "")})
 }
 func validRTSP(v string) bool {
 	u, e := url.Parse(v)
@@ -602,6 +628,13 @@ func (s *Server) cameraDelete(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		bad(w, 404, "Kamera nicht gefunden")
 		return
+	}
+	for _, view := range s.store.Streams {
+		if view.CameraID == id && s.outputUsesViewLocked(view.ID) {
+			s.mu.Unlock()
+			bad(w, 409, "Diese Kamera enthält Ansichten, die in einem Ausgabestream verwendet werden.")
+			return
+		}
 	}
 	cameras, streams := s.store.Cameras, s.store.Streams
 	s.store.Cameras = slices.Delete(slices.Clone(cameras), index, index+1)
@@ -669,12 +702,14 @@ func (s *Server) streamSave(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			st.Paused = s.store.Streams[i].Paused
+			st.ViewOnly = s.store.Streams[i].ViewOnly
 			s.store.Streams[i] = st
 			found = true
 			break
 		}
 	}
 	if !found {
+		st.ViewOnly = true
 		s.store.Streams = append(s.store.Streams, st)
 	}
 	if err := s.saveLocked(); err != nil {
@@ -689,11 +724,16 @@ func (s *Server) streamSave(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	writeJSON(w, 200, map[string]any{"id": st.ID, "restartRequired": pending})
+	writeJSON(w, 200, map[string]any{"id": st.ID, "restartRequired": pending, "restartOutputs": s.pendingOutputsLocked(st.CameraID, st.ID)})
 }
 func (s *Server) streamDelete(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/streams/")
 	s.mu.Lock()
+	if s.outputUsesViewLocked(id) {
+		s.mu.Unlock()
+		bad(w, 409, "Diese Ansicht wird in einem Ausgabestream verwendet. Entferne sie zuerst aus dessen Layout.")
+		return
+	}
 	previous := slices.Clone(s.store.Streams)
 	cameraID := ""
 	for i, c := range s.store.Streams {
@@ -772,12 +812,16 @@ func (s *Server) shutdown() {
 	var done []chan struct{}
 	s.stopPreviews()
 	s.mu.Lock()
+	s.shuttingDown = true
 	for id, p := range s.processes {
 		if p.Done != nil {
 			done = append(done, p.Done)
 		}
 		if p.Cmd != nil && p.Cmd.Process != nil {
 			_ = p.Cmd.Process.Kill()
+		}
+		if p.Cancel != nil {
+			p.Cancel()
 		}
 		delete(s.processes, id)
 	}

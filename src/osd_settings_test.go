@@ -41,7 +41,7 @@ func TestActualOSDReferenceLayoutAndOptions(t *testing.T) {
 		styles := []string{"outline", "box", "plain"}
 		views = append(views, Stream{ID: "test-" + p, Name: "Camera 01", Width: 640, Height: 480, FOV: 80, FPS: 5, OSD: &OSDConfig{Clock: true, ViewName: true, TitlePosition: p, ClockPosition: p, ClockFormat: formats[i%4], Style: styles[i%3], Font: "sans", Color: "#000000", SizePercent: 3}})
 	}
-	options, e := s.preparePipelineOptions(Camera{Projection: "equirect"}, views)
+	options, e := s.preparePipelineOptions(context.Background(), Camera{Projection: "equirect"}, views)
 	if e != nil {
 		t.Fatal(e)
 	}

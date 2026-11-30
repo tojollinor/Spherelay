@@ -29,6 +29,7 @@ function outputRow(output) {
         <button class="btn sm" data-operations="stream-diagnostics" data-view="${id}" ${status?.state==='unhealthy'?'':'hidden'} data-stream-diagnostic>Diagnose</button>
       </div>
       <button class="btn sm" data-action="copy-url" data-value="${id}">Kopieren</button>
+      <button class="btn sm" data-output-action="rename" data-output-id="${id}">Umbenennen</button>
       <button class="btn sm" data-output-action="edit" data-output-id="${id}">Bearbeiten</button>
       ${trashButton('delete-output',output.id,'Ausgabestream löschen')}
     </div></div>`;
@@ -320,6 +321,18 @@ document.addEventListener('click',event=>{
   const {outputAction:action='delete',outputId:id=button.dataset.value} = button.dataset;
   const output = outputs().find(item=>item.id===id);
   if (action==='create') openOutputWizard();
+  else if (action==='rename') {
+    const stream = output || legacyStreams().find(item=>item.id===id);
+    if (!stream) return;
+    const dialog = showDialog('Stream umbenennen',`<div class="field"><label for="renameOutput">Streamname</label>
+      <input id="renameOutput" required maxlength="80" value="${esc(stream.name)}"></div>`,'Speichern',async modal=>{
+      const name = modal.querySelector('#renameOutput').value.trim();
+      if (!name) throw Error('Bitte einen Streamnamen eingeben.');
+      const saved = await api('outputs/rename','POST',{id,name});
+      return ()=>promptFFmpegRestart(saved.restartRequired?[saved.cameraId]:[],saved.restartOutputs||[]);
+    });
+    dialog.querySelector('#renameOutput').select();
+  }
   else if (action==='edit') {
     const legacy = legacyStreams().find(item=>item.id===id);
     if (output) openOutputWizard(output);

@@ -173,6 +173,53 @@ func (s *Server) outputAPI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"id": output.ID, "restartRequired": !deleting && running && output.Enabled && !output.Paused, "startError": message})
 }
 
+func (s *Server) outputRenameAPI(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if !readReq(w, r, &input) {
+		return
+	}
+	name := strings.TrimSpace(input.Name)
+	if name == "" || len(name) > 80 {
+		bad(w, 400, "Bitte einen Streamnamen mit höchstens 80 Zeichen eingeben.")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if index := s.outputIndexLocked(input.ID); index >= 0 {
+		output := &s.store.Outputs[index]
+		previous := output.Name
+		output.Name = name
+		if err := s.saveLocked(); err != nil {
+			output.Name = previous
+			bad(w, 500, "Streamname konnte nicht gespeichert werden.")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"id": output.ID})
+		return
+	}
+	for index := range s.store.Streams {
+		view := &s.store.Streams[index]
+		if view.ID != input.ID || view.ViewOnly {
+			continue
+		}
+		previous := view.Name
+		view.Name = name
+		if err := s.saveLocked(); err != nil {
+			view.Name = previous
+			bad(w, 500, "Streamname konnte nicht gespeichert werden.")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"id": view.ID, "cameraId": view.CameraID,
+			"restartRequired": previous != name && s.processes[view.CameraID] != nil,
+			"restartOutputs":  s.pendingOutputsLocked(view.CameraID, view.ID)})
+		return
+	}
+	bad(w, 404, "Ausgabestream nicht gefunden.")
+}
+
 func (s *Server) outputControlAPI(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ID      string `json:"id"`
@@ -282,9 +329,13 @@ func (s *Server) outputSourcesLocked(output Output) []outputSource {
 
 func (s *Server) outputRestartPendingLocked(output Output) bool {
 	p := s.processes[output.ID]
-	return p != nil && p.Output != nil && (!reflect.DeepEqual(p.Output.config, output) ||
+	if p == nil || p.Output == nil {
+		return false
+	}
+	output.Name = p.Output.config.Name
+	return !reflect.DeepEqual(p.Output.config, output) ||
 		!reflect.DeepEqual(p.Output.sources, s.outputSourcesLocked(output)) ||
-		p.LogLevel != configuredLogLevel(s.store.LogLevels.FFmpeg))
+		p.LogLevel != configuredLogLevel(s.store.LogLevels.FFmpeg)
 }
 
 func (s *Server) pendingOutputsLocked(cameraID, viewID string) []string {

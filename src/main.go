@@ -31,7 +31,7 @@ import (
 	"time"
 )
 
-const version = "1.1.2"
+const version = "1.1.3"
 const maxBody = 1 << 20
 
 //go:embed web/*
@@ -411,6 +411,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		s.outputAPI(w, r)
 	case r.URL.Path == "/api/outputs/control" && r.Method == "POST":
 		s.outputControlAPI(w, r)
+	case r.URL.Path == "/api/outputs/rename" && r.Method == "POST":
+		s.outputRenameAPI(w, r)
 	case r.URL.Path == "/api/cameras" && r.Method == "POST":
 		s.cameraSave(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/cameras/") && r.Method == "DELETE":

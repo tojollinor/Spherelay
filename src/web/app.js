@@ -130,6 +130,7 @@ function streamsPage(){
         <label class="stream-switch"><input type="checkbox" data-stream-enabled data-view="${esc(stream.id)}" ${stream.enabled?'checked':''}>Aktiv</label>
         ${streamActions(stream)}
         <button class="btn sm" data-action="copy-url" data-value="${esc(stream.id)}">Kopieren</button>
+        <button class="btn sm" data-output-action="rename" data-output-id="${esc(stream.id)}">Umbenennen</button>
         <button class="btn sm" data-output-action="edit" data-output-id="${esc(stream.id)}">Bearbeiten</button>
         ${trashButton('delete-stream',stream.id,'Ansicht löschen')}</div>
     </div>`;

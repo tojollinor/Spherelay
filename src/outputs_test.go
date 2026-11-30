@@ -124,6 +124,14 @@ func TestOutputCreationIsExplicitAndPreservesLegacyPaths(t *testing.T) {
 	if !outputIDPattern.MatchString(output.ID) || !output.Paused || !output.Enabled || s.processes[output.ID] != nil {
 		t.Fatalf("stream should be saved without starting: %+v", output)
 	}
+	s.processes[output.ID] = &Process{LogLevel: "warn", Output: &outputPipeline{config: output, sources: s.outputSourcesLocked(output)}}
+	request(s.outputRenameAPI, "POST", "/api/outputs/rename", fmt.Sprintf(`{"id":%q,"name":"Renamed wall"}`, output.ID), 200)
+	if current := s.store.Outputs[0]; current.Name != "Renamed wall" || current.ID != output.ID || s.outputRestartPendingLocked(current) {
+		t.Fatalf("renaming changed the stream address or requires a restart: %+v", current)
+	}
+	delete(s.processes, output.ID)
+	request(s.outputRenameAPI, "POST", "/api/outputs/rename", `{"id":"view-new","name":"View only"}`, 404)
+	request(s.outputRenameAPI, "POST", "/api/outputs/rename", `{"id":"view-legacy","name":"Renamed legacy"}`, 200)
 	request(s.streamDelete, "DELETE", "/api/streams/view-new", "", 409)
 	request(s.cameraDelete, "DELETE", "/api/cameras/cam-one", "", 409)
 	backup := request(s.configurationBackupAPI, "GET", "/api/config/backup", "", 200)

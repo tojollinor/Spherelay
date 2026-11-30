@@ -31,7 +31,7 @@ import (
 	"time"
 )
 
-const version = "1.1.0"
+const version = "1.1.2"
 const maxBody = 1 << 20
 
 //go:embed web/*

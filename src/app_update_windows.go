@@ -227,6 +227,9 @@ func prepareAppUpdate(ctx context.Context, release appRelease, destination, dire
 		if err := os.Remove(destination); err != nil {
 			return err
 		}
+		if release.URL == "" {
+			return localErr
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, release.URL, nil)
 	if err != nil {
@@ -319,12 +322,16 @@ func applyWindowsAppUpdate(target string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	release, err := checkAppRelease(ctx)
+	updateDir := filepath.Join(filepath.Dir(installed), "Update")
+	release, err := signedLocalAppRelease(updateDir, target)
 	if err != nil {
-		return err
-	}
-	if release.Version != target || release.URL == "" {
-		return fmt.Errorf("Das geprüfte Update ist nicht mehr verfügbar. Bitte erneut nach Updates suchen")
+		release, err = checkAppRelease(ctx)
+		if err != nil {
+			return err
+		}
+		if release.Version != target || release.URL == "" {
+			return fmt.Errorf("Das geprüfte Update ist nicht mehr verfügbar. Bitte erneut nach Updates suchen")
+		}
 	}
 	stage, err := os.MkdirTemp(filepath.Dir(installed), "update-")
 	if err != nil {
@@ -333,7 +340,6 @@ func applyWindowsAppUpdate(target string) error {
 	defer os.Remove(stage)
 	next := filepath.Join(stage, "next.exe")
 	defer os.Remove(next)
-	updateDir := filepath.Join(filepath.Dir(installed), "Update")
 	if err = os.MkdirAll(updateDir, 0700); err != nil {
 		return err
 	}

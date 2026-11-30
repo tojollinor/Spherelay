@@ -157,25 +157,31 @@ func copyVerifiedAppUpdate(dst io.Writer, src io.Reader, release appRelease) err
 
 func (s *Server) appUpdateAPI(w http.ResponseWriter, r *http.Request) {
 	result := lastAppUpdateResult()
-	release, err := checkAppRelease(r.Context())
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"error": err.Error(), "lastUpdate": result})
-		return
-	}
-	newer := newerVersion(release.Version, version)
-	localZIP := false
+	directory := installedUpdateDirectory()
+	release := latestSignedLocalUpdate(directory)
+	localZIP := release.Digest != ""
 	var localError string
-	if directory := installedUpdateDirectory(); newer && directory != "" && release.URL != "" {
-		if err := readLocalAppUpdate(directory, release, io.Discard); err == nil {
-			localZIP = true
-		} else if !os.IsNotExist(err) {
-			localError = "Lokales ZIP konnte nicht bestätigt werden. Das Update ist über GitHub verfügbar."
+	if !localZIP {
+		var err error
+		release, err = checkAppRelease(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"error": err.Error(), "lastUpdate": result})
+			return
+		}
+		if directory != "" && release.URL != "" && newerVersion(release.Version, version) {
+			if err := readLocalAppUpdate(directory, release, io.Discard); err == nil {
+				localZIP = true
+			} else if !os.IsNotExist(err) {
+				localError = "Lokales ZIP konnte nicht bestätigt werden. Das Update ist über GitHub verfügbar."
+			}
 		}
 	}
+	newer := newerVersion(release.Version, version)
+	hasBinary := release.URL != "" || localZIP
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{
 		"installedVersion": version, "latestVersion": release.Version, "updateAvailable": newer,
-		"canInstall": newer && release.URL != "" && runtime.GOOS == "windows" && runtime.GOARCH == "amd64" && canRunWindowsAppUpdate(),
-		"hasBinary":  release.URL != "", "localZIP": localZIP, "localError": localError, "releasesURL": appReleaseRepository + "/releases", "lastUpdate": result,
+		"canInstall": newer && hasBinary && runtime.GOOS == "windows" && runtime.GOARCH == "amd64" && canRunWindowsAppUpdate(),
+		"hasBinary":  hasBinary, "localZIP": localZIP, "localError": localError, "releasesURL": appReleaseRepository + "/releases", "lastUpdate": result,
 	})
 }

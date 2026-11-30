@@ -49,3 +49,18 @@ func TestLocalAppUpdateRequiresReleaseBinary(t *testing.T) {
 		})
 	}
 }
+
+func TestSignedPackageFromLocalBuilder(t *testing.T) {
+	dir := os.Getenv("SPHERELAY_TEST_SIGNED_UPDATE_DIR")
+	target := os.Getenv("SPHERELAY_TEST_SIGNED_UPDATE_VERSION")
+	if dir == "" || target == "" {
+		t.Skip("requires a locally signed package")
+	}
+	release, err := signedLocalAppRelease(dir, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := readLocalAppUpdate(dir, release, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -132,5 +132,15 @@ func TestOutputCreationIsExplicitAndPreservesLegacyPaths(t *testing.T) {
 		t.Fatalf("missing output in backup: %s", backup.Body)
 	}
 	request(s.outputAPI, "DELETE", "/api/outputs", fmt.Sprintf(`{"id":%q}`, output.ID), 200)
+	s.store.Cameras[0].AutoStart = false
+	request(s.outputAPI, "POST", "/api/outputs", `{"id":"view-legacy","name":"Existing","layout":"columns","viewIds":["view-legacy","view-new"],"width":640,"height":480,"fps":15}`, 200)
+	converted := s.store.Outputs[0]
+	if converted.ID != legacy.ID || !converted.Paused || !s.store.Streams[0].ViewOnly {
+		t.Fatalf("conversion changed the address or started a stopped stream: %+v", converted)
+	}
+	if statuses := s.collectStreamStatuses(context.Background()); len(statuses) != 1 || statuses[0].ID != legacy.ID {
+		t.Fatalf("conversion created duplicate stream status: %+v", statuses)
+	}
+	request(s.outputAPI, "DELETE", "/api/outputs", fmt.Sprintf(`{"id":%q}`, converted.ID), 200)
 	request(s.streamDelete, "DELETE", "/api/streams/view-new", "", 200)
 }

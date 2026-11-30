@@ -44,7 +44,7 @@ var outputLayouts = map[string][]layoutTile{
 	"left-three": {{0, 0, 8, 12}, {8, 0, 4, 4}, {8, 4, 4, 4}, {8, 8, 4, 4}},
 }
 
-var outputIDPattern = regexp.MustCompile(`^out-[A-Za-z0-9_-]{1,43}$`)
+var outputIDPattern = regexp.MustCompile(`^(out|view)-[A-Za-z0-9_-]{1,43}$`)
 
 func (t layoutTile) pixels(width, height int) image.Rectangle {
 	return image.Rect(
@@ -92,12 +92,18 @@ func (s *Server) outputAPI(w http.ResponseWriter, r *http.Request) {
 	deleting := r.Method == http.MethodDelete
 	s.mu.Lock()
 	index := s.outputIndexLocked(output.ID)
-	if (deleting || output.ID != "") && index < 0 {
+	legacyIndex := -1
+	if !deleting && index < 0 && strings.HasPrefix(output.ID, "view-") && outputIDPattern.MatchString(output.ID) {
+		legacyIndex = slices.IndexFunc(s.store.Streams, func(view Stream) bool { return view.ID == output.ID && !view.ViewOnly })
+	}
+	if (deleting || output.ID != "") && index < 0 && legacyIndex < 0 {
 		s.mu.Unlock()
 		bad(w, 404, "Ausgabestream nicht gefunden")
 		return
 	}
 	previous := slices.Clone(s.store.Outputs)
+	var legacy Stream
+	var restartCamera, restartSiblings bool
 	if deleting {
 		s.store.Outputs = slices.Delete(s.store.Outputs, index, index+1)
 	} else {
@@ -107,7 +113,23 @@ func (s *Server) outputAPI(w http.ResponseWriter, r *http.Request) {
 			bad(w, 400, "Bitte gültige Ausgabeparameter einstellen und alle Felder belegen.")
 			return
 		}
-		if index < 0 {
+		if legacyIndex >= 0 {
+			legacy = s.store.Streams[legacyIndex]
+			output.Enabled, output.Paused = legacy.Enabled, true
+			if process := s.processes[legacy.CameraID]; process != nil {
+				restartCamera = slices.ContainsFunc(process.Streams, func(view Stream) bool { return view.ID == output.ID })
+				output.Paused = legacy.Paused || !restartCamera
+			}
+			for _, camera := range s.store.Cameras {
+				if camera.ID == legacy.CameraID && camera.AutoStart {
+					output.Paused = legacy.Paused
+					break
+				}
+			}
+			s.store.Streams[legacyIndex].ViewOnly = true
+			restartSiblings = restartCamera && s.hasActiveViewsLocked(legacy.CameraID)
+			s.store.Outputs = append(s.store.Outputs, output)
+		} else if index < 0 {
 			output.ID = "out-" + token(8)
 			output.Enabled = true
 			s.store.Outputs = append(s.store.Outputs, output)
@@ -120,6 +142,9 @@ func (s *Server) outputAPI(w http.ResponseWriter, r *http.Request) {
 	err := s.saveLocked()
 	if err != nil {
 		s.store.Outputs = previous
+		if legacyIndex >= 0 {
+			s.store.Streams[legacyIndex] = legacy
+		}
 	}
 	running := s.processes[output.ID] != nil
 	s.mu.Unlock()
@@ -127,12 +152,18 @@ func (s *Server) outputAPI(w http.ResponseWriter, r *http.Request) {
 		bad(w, 500, "Ausgabestream konnte nicht gespeichert werden.")
 		return
 	}
-	if deleting || output.Paused || !output.Enabled {
+	if restartCamera {
+		err = waitRestartProcess(s.stopPipeline(legacy.CameraID))
+		if err == nil && restartSiblings {
+			_, err = s.startCamera(legacy.CameraID)
+		}
+	}
+	if err == nil && (deleting || output.Paused || !output.Enabled) {
 		if err := waitRestartProcess(s.stopPipeline(output.ID)); err != nil {
 			writeJSON(w, 200, map[string]any{"id": output.ID, "startError": err.Error()})
 			return
 		}
-	} else if !running {
+	} else if err == nil && !running {
 		err = s.startOutput(output.ID)
 	}
 	message := ""

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -75,12 +76,16 @@ func (s *Server) configurationRestoreAPI(w http.ResponseWriter, r *http.Request)
 		}
 		known[view.ID] = true
 	}
+	outputIDs := map[string]bool{}
 	for _, output := range input.Outputs {
-		if !outputIDPattern.MatchString(output.ID) || known[output.ID] || !validOutput(output, input.Streams) {
+		conflict := known[output.ID] && !slices.ContainsFunc(input.Streams, func(view Stream) bool {
+			return view.ID == output.ID && view.ViewOnly
+		})
+		if !outputIDPattern.MatchString(output.ID) || outputIDs[output.ID] || conflict || !validOutput(output, input.Streams) {
 			bad(w, 400, "Ungültiger Ausgabestream in der Sicherung")
 			return
 		}
-		known[output.ID] = true
+		outputIDs[output.ID] = true
 	}
 	if input.LogLevels.MediaMTX != "" && !validLogLevel(input.LogLevels.MediaMTX) ||
 		input.LogLevels.FFmpeg != "" && !validLogLevel(input.LogLevels.FFmpeg) {

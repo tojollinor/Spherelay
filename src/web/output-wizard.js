@@ -35,8 +35,8 @@ function outputRow(output) {
 }
 
 function outputGrid(tiles, content, aspect='16 / 9') {
-  return `<div class="output-grid" style="aspect-ratio:${aspect}">${tiles.map((tile, i) =>
-    `<div class="output-tile" style="grid-column:${tile.x+1}/span ${tile.w};grid-row:${tile.y+1}/span ${tile.h}">${content(i)}</div>`
+  return `<div class="output-grid" data-aspect="${aspect}">${tiles.map((tile, i) =>
+    `<div class="output-tile" data-column="${tile.x+1} / span ${tile.w}" data-row="${tile.y+1} / span ${tile.h}">${content(i)}</div>`
   ).join('')}</div>`;
 }
 
@@ -175,6 +175,13 @@ function openOutputWizard(existing) {
         '<button type="submit" class="btn primary">Speichern</button>':
         '<button type="submit" class="btn" value="save">Stream erstellen</button><button type="submit" class="btn primary" value="start">Erstellen und starten</button>'}
       </div></footer></form>`;
+    for (const grid of dialog.querySelectorAll('.output-grid')) {
+      grid.style.aspectRatio = grid.dataset.aspect;
+      for (const tile of grid.children) {
+        tile.style.gridColumn = tile.dataset.column;
+        tile.style.gridRow = tile.dataset.row;
+      }
+    }
     if (step>=2) syncAssignment();
     dialog.querySelector('form').onsubmit = submitStep;
   }
@@ -313,7 +320,15 @@ document.addEventListener('click',event=>{
   const {outputAction:action='delete',outputId:id=button.dataset.value} = button.dataset;
   const output = outputs().find(item=>item.id===id);
   if (action==='create') openOutputWizard();
-  else if (action==='edit') openOutputWizard(output);
+  else if (action==='edit') {
+    const legacy = legacyStreams().find(item=>item.id===id);
+    if (output) openOutputWizard(output);
+    else if (legacy) openOutputWizard({
+      id:legacy.id,name:legacy.name,layout:'full',viewIds:[legacy.id],fps:legacy.fps,
+      width:legacy.width-legacy.width%2,height:legacy.height-legacy.height%2,
+      go1984Compatibility:!!legacy.go1984Compatibility,paused:!!legacy.paused
+    });
+  }
   else if (action==='delete') {
     askConfirm(`Ausgabestream „${output.name}“ löschen? Die Ansichten bleiben gespeichert.`,async()=>{
       await api('outputs','DELETE',{id});
